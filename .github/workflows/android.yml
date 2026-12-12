@@ -1,0 +1,142 @@
+name: Build Android APK
+
+# 手动触发为主（Actions 页面点 Run workflow），同时支持打 tag 时自动出包
+on:
+  workflow_dispatch:
+    inputs:
+      abi:
+        description: '目标 ABI（aarch64 覆盖绝大多数手机；armv7 给老设备；universal 体积最大但全兼容）'
+        required: true
+        default: 'aarch64'
+        type: choice
+        options:
+          - aarch64
+          - armv7
+          - universal
+      build_type:
+        description: '构建类型'
+        required: true
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - debug
+  push:
+    tags:
+      - 'v*'
+
+env:
+  # 签名口令。想固定签名密钥（后续版本可覆盖安装）就在仓库 Secrets 里加
+  # ANDROID_KEYSTORE_BASE64（keystore 文件的 base64）与 ANDROID_KEYSTORE_PASSWORD。
+  # 不配置也能出包，CI 会临时生成一个密钥，仅当次有效。
+  KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'knowledgegrab' }}
+  KEY_ALIAS: knowledgegrab
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      # 供 step 的 if 条件使用（secrets 上下文不能直接写在 if 里）
+      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK and platforms
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager --install "ndk;27.0.12077973" "platforms;android-34" "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0"
+          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.0.12077973" >> $GITHUB_ENV
+
+      - name: Install frontend deps
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Init Android project
+        run: pnpm tauri android init --ci
+
+      - name: Build APK
+        run: |
+          ABI="${{ github.event.inputs.abi || 'aarch64' }}"
+          TYPE="${{ github.event.inputs.build_type || 'release' }}"
+          FLAGS="--apk"
+          if [ "$TYPE" = "debug" ]; then FLAGS="$FLAGS --debug"; fi
+          if [ "$ABI" = "universal" ]; then
+            pnpm tauri android build $FLAGS
+          else
+            pnpm tauri android build $FLAGS --target "$ABI"
+          fi
+
+      - name: Sign APK
+        run: |
+          set -euo pipefail
+          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -n1)
+          if [ -z "$APK" ]; then echo "未找到构建产物"; exit 1; fi
+          echo "APK: $APK"
+
+          BUILD_TOOLS=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -n1)
+          echo "build-tools: $BUILD_TOOLS"
+
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > release.keystore
+          else
+            keytool -genkeypair -v -keystore release.keystore -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD" \
+              -dname "CN=KnowledgeGrab, OU=App, O=KnowledgeGrab, L=CN, C=CN"
+          fi
+
+          # release APK 在未配置 Gradle 签名时是 unsigned，必须先对齐再签名，
+          # 否则安装时会报「解析包时出现问题」
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$APK" aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks release.keystore --ks-pass "pass:$KEYSTORE_PASSWORD" \
+            --key-pass "pass:$KEYSTORE_PASSWORD" --ks-key-alias "$KEY_ALIAS" \
+            --out KnowledgeGrab-${{ github.event.inputs.abi || 'aarch64' }}.apk aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --print-certs KnowledgeGrab-${{ github.event.inputs.abi || 'aarch64' }}.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: KnowledgeGrab-${{ github.event.inputs.abi || 'aarch64' }}-${{ github.event.inputs.build_type || 'release' }}
+          path: KnowledgeGrab-*.apk
+          if-no-files-found: error
+
+      - name: Upload keystore (only when generated on the fly)
+        if: env.HAS_KEYSTORE != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-keystore
+          path: release.keystore
+          if-no-files-found: ignore
