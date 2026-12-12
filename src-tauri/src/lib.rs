@@ -31,6 +31,8 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+// 菜单事件只存在于桌面端（移动端没有系统菜单，Builder::on_menu_event 也不存在）
+#[cfg(desktop)]
 fn handle_menu_event(event_id: &str) {
     match event_id {
         "about" | "About" | "tray:about" | "macos:about" => {
@@ -71,13 +73,18 @@ pub fn run() {
     #[cfg(debug_assertions)]
     env_logger::init();
 
-    let result = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         // 跨平台：桌面走系统默认程序，Android 走 Intent + FileProvider
-        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_opener::init());
+
+    // 移动端的 Builder 没有 on_menu_event 方法，只能条件式挂载
+    #[cfg(desktop)]
+    let builder = builder.on_menu_event(|_window, event| handle_menu_event(event.id.as_ref()));
+
+    let result = builder
         .setup(setup_app)
-        .on_menu_event(|_window, event| handle_menu_event(event.id.as_ref()))
         .invoke_handler(tauri::generate_handler![
             downloader::download_textbook,
             downloader::cancel_download,
