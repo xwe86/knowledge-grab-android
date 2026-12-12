@@ -27,7 +27,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.6.3", features = [] }
 
 [dependencies]
-reqwest = { version = "0.12.28", features = ["json", "stream"] }
+# reqwest 不放在这里：TLS 后端必须按平台区分，见文件末尾的两个 target 段。
 tokio = { version = "1.52.3", features = ["full"] }
 tokio-util = "0.7.18"
 once_cell = "1.21.4"
@@ -60,5 +60,18 @@ hex = "0.4.3"
 # build script 里注入的 cfg，Cargo 解析依赖表时看不到它，写成 cfg(desktop)
 # 会让依赖在桌面端也永远不生效。
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# 桌面端保留 reqwest 默认的 native-tls，走系统证书库（对企业 MITM 代理更友好）
+reqwest = { version = "0.12.28", features = ["json", "stream"] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+
+# 移动端必须换成 rustls：native-tls 会拉 openssl-sys，交叉编译 Android 时
+# 需要目标平台的 OpenSSL 头文件与静态库，CI 上没有，构建必然失败
+# （error: openssl-sys ... $TARGET = aarch64-linux-android）。
+# rustls 是纯 Rust 实现，根证书随二进制打包，无需任何系统依赖。
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+reqwest = { version = "0.12.28", default-features = false, features = [
+    "json",
+    "stream",
+    "rustls-tls",
+] }
