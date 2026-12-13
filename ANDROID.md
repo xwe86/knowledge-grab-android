@@ -28,8 +28,20 @@ Gradle 产出的 release APK 默认是 **unsigned**，直接安装会报「解�
 
 - **推荐**：在仓库 Secrets 里配置 `ANDROID_KEYSTORE_BASE64`（keystore 文件的 base64）
   和 `ANDROID_KEYSTORE_PASSWORD`。这样每次构建用同一密钥，新版本能**覆盖安装**、不丢数据。
-- 不配置：CI 每次临时生成密钥，同一次运行会把它作为 `release-keystore` artifact 一并上传。
-  **请保存它**，否则下个版本必须卸载重装。
+- 不配置：CI 每次临时生成密钥，**构建日志里会打 warning**，新版本必须卸载重装。
+
+> 早期版本会把临时密钥作为 `release-keystore` artifact 上传，**这个行为已移除**：
+> 仓库是公开的，Actions 产物同样可被任意 GitHub 用户下载，等于公开签名私钥。
+
+生成 Secret 值（PowerShell，直接进剪贴板）：
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\path\to\release.keystore")) | Set-Clipboard
+```
+
+> 本机已保留一份当时签名的密钥：`keystore/release.keystore`（PKCS12 格式，
+> 口令 `knowledgegrab`）。它是 **JDK 17 生成的 PBES2 格式**，用 Java 8 的 keytool
+> 打开会报 `Invalid keystore format`，属正常现象，用 JDK 17 或 Android Studio 可正常读取。
 
 ## 二、和桌面版的差异（移动端降级点）
 
